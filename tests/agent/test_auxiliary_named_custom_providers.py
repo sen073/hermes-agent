@@ -174,6 +174,32 @@ class TestResolveProviderClientNamedCustom:
         client, model = resolve_provider_client("coffee", "test")
         assert client is None
 
+    def test_named_custom_provider_prefers_custom_pool(self, tmp_path):
+        _write_config(tmp_path, {
+            "model": {"default": "test-model"},
+            "custom_providers": [
+                {"name": "beans", "base_url": "http://beans.local/v1", "api_key": "inline-key", "model": "beans-default"},
+            ],
+        })
+        pool = MagicMock()
+        pooled_entry = MagicMock(access_token="pooled-key")
+        pooled_entry.runtime_api_key = None
+        pool.select.return_value = pooled_entry
+        with (
+            patch("hermes_cli.runtime_provider.load_pool", return_value=pool),
+            patch("agent.auxiliary_client.OpenAI") as mock_openai,
+        ):
+            mock_openai.return_value = MagicMock()
+            from agent.auxiliary_client import resolve_provider_client
+            client, model = resolve_provider_client("beans", "override-model")
+
+        assert client is not None
+        assert model == "override-model"
+        mock_openai.assert_called_once()
+        assert mock_openai.call_args.kwargs["api_key"] == "pooled-key"
+        assert mock_openai.call_args.kwargs["base_url"] == "http://beans.local/v1"
+        pool.select.assert_called_once()
+
 
 class TestResolveProviderClientModelNormalization:
     """Direct-provider auxiliary routing should normalize models like main runtime."""
