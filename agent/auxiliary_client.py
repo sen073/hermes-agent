@@ -1157,7 +1157,7 @@ def _try_custom_endpoint() -> Tuple[Optional[Any], Optional[str]]:
         return None, None
     model = _read_main_model() or "gpt-4o-mini"
     logger.debug("Auxiliary client: custom endpoint (%s, api_mode=%s)", model, custom_mode or "chat_completions")
-    if custom_mode == "codex_responses":
+    if custom_mode in {"codex_responses", "responses"}:
         real_client = OpenAI(api_key=custom_key, base_url=custom_base)
         return CodexAuxiliaryClient(real_client, model), model
     if custom_mode == "anthropic_messages":
@@ -1686,8 +1686,8 @@ def resolve_provider_client(
         explicit_base_url: Optional direct OpenAI-compatible endpoint.
         explicit_api_key: Optional API key paired with explicit_base_url.
         api_mode: API mode override.  One of "chat_completions",
-            "codex_responses", or None (auto-detect).  When set to
-            "codex_responses", the client is wrapped in
+            "responses", "codex_responses", or None (auto-detect).  When set to
+            "responses" or "codex_responses", the client is wrapped in
             CodexAuxiliaryClient to route through the Responses API.
 
     Returns:
@@ -1700,18 +1700,19 @@ def resolve_provider_client(
     def _needs_codex_wrap(client_obj, base_url_str: str, model_str: str) -> bool:
         """Decide if a plain OpenAI client should be wrapped for Responses API.
 
-        Returns True when api_mode is explicitly "codex_responses", or when
-        auto-detection (api.openai.com + codex-family model) suggests it.
-        Already-wrapped clients (CodexAuxiliaryClient) are skipped.
+        Returns True when api_mode is explicitly "responses" or
+        "codex_responses", or when auto-detection (api.openai.com +
+        codex-family model) suggests it. Already-wrapped clients
+        (CodexAuxiliaryClient) are skipped.
         """
         if isinstance(client_obj, CodexAuxiliaryClient):
             return False
         if raw_codex:
             return False
-        if api_mode == "codex_responses":
+        if api_mode in {"codex_responses", "responses"}:
             return True
         # Auto-detect: api.openai.com + codex model name pattern
-        if api_mode and api_mode != "codex_responses":
+        if api_mode and api_mode not in {"codex_responses", "responses"}:
             return False  # explicit non-codex mode
         if base_url_hostname(base_url_str) == "api.openai.com":
             model_lower = (model_str or "").lower()
@@ -1850,12 +1851,24 @@ def resolve_provider_client(
 
     # ── Named custom providers (config.yaml providers dict / custom_providers list) ───
     try:
-        from hermes_cli.runtime_provider import _get_named_custom_provider
+        from hermes_cli.runtime_provider import (
+            _get_named_custom_provider,
+            _try_resolve_from_custom_pool,
+        )
         custom_entry = _get_named_custom_provider(provider)
         if custom_entry:
             custom_base = custom_entry.get("base_url", "").strip()
             custom_key = custom_entry.get("api_key", "").strip()
             custom_key_env = custom_entry.get("key_env", "").strip()
+            if custom_base:
+                pool_runtime = _try_resolve_from_custom_pool(
+                    custom_base,
+                    "custom",
+                    custom_entry.get("api_mode"),
+                )
+                if pool_runtime:
+                    custom_key = str(pool_runtime.get("api_key", "") or "").strip()
+                    custom_base = str(pool_runtime.get("base_url", custom_base) or custom_base).strip()
             if not custom_key and custom_key_env:
                 custom_key = os.getenv(custom_key_env, "").strip()
             custom_key = custom_key or "no-key-required"
