@@ -708,6 +708,58 @@ class ContextCompressor(ContextEngine):
 
         return "\n\n".join(parts)
 
+    def _extract_last_substantive_user_request(self, turns: List[Dict[str, Any]]) -> Optional[str]:
+        for msg in reversed(turns):
+            if msg.get("role") != "user":
+                continue
+            raw = msg.get("content")
+            if isinstance(raw, list):
+                text = " ".join(
+                    part.get("text", "") if isinstance(part, dict) else str(part)
+                    for part in raw
+                ).strip()
+            elif isinstance(raw, str):
+                text = raw.strip()
+            else:
+                text = str(raw).strip() if raw is not None else ""
+            if not text:
+                continue
+            if self._is_ack_like_active_task(text):
+                continue
+            return text
+        return None
+
+    @staticmethod
+    def _is_ack_like_active_task(text: str) -> bool:
+        normalized = (text or "").strip().lower()
+        normalized = re.sub(r"^[\"'`“”‘’]+|[\"'`“”‘’]+$", "", normalized)
+        normalized = re.sub(r"[\s\.,!?，。！？、~～…:：;；\-]+", "", normalized)
+        if not normalized:
+            return True
+        ack_like = {
+            "好", "好的", "行", "收到", "收到了", "明白", "继续", "继续吧", "嗯", "嗯嗯",
+            "好继续", "好的继续", "ok", "okay", "gotit", "sure", "yes", "yep",
+            "thanks", "thankyou", "太厉害了", "厉害", "牛", "牛逼",
+        }
+        return normalized in ack_like
+
+    def _repair_ack_like_active_task(self, summary: str, turns: List[Dict[str, Any]]) -> str:
+        match = re.search(r"(?ms)^## Active Task\s*\n(.*?)(?=\n## |\Z)", summary)
+        if not match:
+            return summary
+        active_task = match.group(1).strip()
+        if not active_task or active_task.lower() == "none":
+            return summary
+        if not self._is_ack_like_active_task(active_task):
+            return summary
+        fallback = self._extract_last_substantive_user_request(turns)
+        if not fallback:
+            return summary
+        safe_fallback = fallback.replace('"', '\\"')
+        replacement = f'User asked: "{safe_fallback}"'
+        start, end = match.span(1)
+        return summary[:start] + replacement + summary[end:]
+
     def _generate_summary(self, turns_to_summarize: List[Dict[str, Any]], focus_topic: str = None) -> Optional[str]:
         """Generate a structured summary of conversation turns.
 
@@ -875,6 +927,7 @@ The user has requested that this compaction PRIORITISE preserving all informatio
             # Redact the summary output as well — the summarizer LLM may
             # ignore prompt instructions and echo back secrets verbatim.
             summary = redact_sensitive_text(content.strip())
+            summary = self._repair_ack_like_active_task(summary, turns_to_summarize)
             # Store for iterative updates on next compaction
             self._previous_summary = summary
             self._summary_failure_cooldown_until = 0.0
