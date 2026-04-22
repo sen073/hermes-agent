@@ -252,6 +252,34 @@ class TestSummaryPrefixNormalization:
         assert summary == f"{SUMMARY_PREFIX}\ndid work"
 
 
+class TestActiveTaskQualityGate:
+    def test_ack_like_active_task_replaced_by_last_substantive_user_request(self):
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = """## Active Task
+好的，继续
+
+## Goal
+修复压缩后任务跑偏
+
+## Pending User Asks
+None"""
+
+        with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+            c = ContextCompressor(model="test", quiet_mode=True)
+
+        messages = [
+            {"role": "user", "content": "请修复压缩后任务跑偏的问题"},
+            {"role": "assistant", "content": "收到，我先排查"},
+            {"role": "user", "content": "好的，继续"},
+        ]
+
+        with patch("agent.context_compressor.call_llm", return_value=mock_response):
+            summary = c._generate_summary(messages)
+
+        assert '## Active Task\nUser asked: "请修复压缩后任务跑偏的问题"' in summary
+
+
 class TestCompressWithClient:
     def test_system_content_list_gets_compression_note_without_crashing(self):
         mock_response = MagicMock()
