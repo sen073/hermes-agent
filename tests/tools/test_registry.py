@@ -306,6 +306,7 @@ class TestBuiltinDiscovery:
             "tools.image_generation_tool",
             "tools.kanban_tools",
             "tools.memory_tool",
+            "tools.glm_ocr_tool",
             "tools.mixture_of_agents_tool",
             "tools.process_registry",
             "tools.rl_training_tool",
