@@ -6,6 +6,7 @@ human-friendly channel names to IDs. Works in both CLI and gateway contexts.
 """
 
 import asyncio
+from dataclasses import asdict, is_dataclass
 import json
 import logging
 import os
@@ -55,6 +56,13 @@ def _sanitize_error_text(text) -> str:
 def _error(message: str) -> dict:
     """Build a standardized error payload with redacted content."""
     return {"error": _sanitize_error_text(message)}
+
+
+def _normalize_send_result(result):
+    """Convert adapter/dataclass send results into plain JSON-safe dicts."""
+    if is_dataclass(result):
+        return asdict(result)
+    return result
 
 
 def _telegram_retry_delay(exc: Exception, attempt: int) -> float | None:
@@ -125,6 +133,10 @@ SEND_MESSAGE_SCHEMA = {
             "message": {
                 "type": "string",
                 "description": "The message text to send"
+            },
+            "attachment_path": {
+                "type": "string",
+                "description": "Optional absolute local file path to send as an attachment. When provided, supported platforms send the file alongside the message, or by itself if message is empty."
             }
         },
         "required": []
@@ -155,8 +167,11 @@ def _handle_send(args):
     """Send a message to a platform target."""
     target = args.get("target", "")
     message = args.get("message", "")
-    if not target or not message:
-        return tool_error("Both 'target' and 'message' are required when action='send'")
+    attachment_path = (args.get("attachment_path") or "").strip()
+    if not target or (not message and not attachment_path):
+        return tool_error("'target' is required, and at least one of 'message' or 'attachment_path' must be provided when action='send'")
+    if attachment_path and not os.path.isfile(attachment_path):
+        return tool_error(f"Attachment file not found: {attachment_path}")
 
     parts = target.split(":", 1)
     platform_name = parts[0].strip().lower()
@@ -247,6 +262,8 @@ def _handle_send(args):
     from gateway.platforms.base import BasePlatformAdapter
 
     media_files, cleaned_message = BasePlatformAdapter.extract_media(message)
+    if attachment_path:
+        media_files = list(media_files) + [(attachment_path, False)]
     mirror_text = cleaned_message.strip() or _describe_media_for_mirror(media_files)
 
     used_home_channel = False
@@ -273,14 +290,19 @@ def _handle_send(args):
 
     try:
         from model_tools import _run_async
+        _send_kwargs = {
+            "thread_id": thread_id,
+            "media_files": media_files,
+        }
+        if attachment_path:
+            _send_kwargs["attachment_path"] = attachment_path
         result = _run_async(
             _send_to_platform(
                 platform,
                 pconfig,
                 chat_id,
                 cleaned_message,
-                thread_id=thread_id,
-                media_files=media_files,
+                **_send_kwargs,
             )
         )
         if used_home_channel and isinstance(result, dict) and result.get("success"):
@@ -401,7 +423,7 @@ def _maybe_skip_cron_duplicate_send(platform_name: str, chat_id: str, thread_id:
     }
 
 
-async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None):
+async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None, attachment_path=None, _discord_adapter_cls=None, _base_adapter_cls=None, _platform_cls=None, _discord_send_fn=None):
     """Route a message to the appropriate platform sender.
 
     Long messages are automatically chunked to fit within platform limits
@@ -412,6 +434,11 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
     from gateway.platforms.base import BasePlatformAdapter, utf16_len
     from gateway.platforms.discord import DiscordAdapter
     from gateway.platforms.slack import SlackAdapter
+
+    Platform = _platform_cls or Platform
+    BasePlatformAdapter = _base_adapter_cls or BasePlatformAdapter
+    DiscordAdapter = _discord_adapter_cls or DiscordAdapter
+    _discord_send = _discord_send_fn or _send_discord
 
     # Telegram adapter import is optional (requires python-telegram-bot)
     try:
@@ -483,7 +510,7 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
         last_result = None
         for i, chunk in enumerate(chunks):
             is_last = (i == len(chunks) - 1)
-            result = await _send_discord(
+            result = await _discord_send(
                 pconfig.token,
                 chat_id,
                 chunk,
