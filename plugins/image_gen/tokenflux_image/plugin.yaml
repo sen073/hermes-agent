@@ -1,0 +1,5 @@
+name: tokenflux_image
+version: 1.0.0
+description: "TokenFlux image generation backend (gpt-image-2 via configured custom provider tokenflux-image)."
+author: Hermes Agent
+kind: backend
