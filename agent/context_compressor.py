@@ -22,9 +22,10 @@ import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from agent.auxiliary_client import call_llm
+from hermes_cli.config import load_config
 from agent.context_engine import ContextEngine
 from agent.model_metadata import (
     MINIMUM_CONTEXT_LENGTH,
@@ -278,11 +279,122 @@ class ContextCompressor(ContextEngine):
 
     Algorithm:
       1. Prune old tool results (cheap, no LLM call)
-      2. Protect head messages (system prompt + first exchange)
+      2. Preserve head messages (system prompt + recent summary/handoff)
       3. Protect tail messages by token budget (most recent ~20K tokens)
-      4. Summarize middle turns with structured LLM prompt
-      5. On subsequent compactions, iteratively update the previous summary
+      4. Summarize middle block with an auxiliary model
+      5. Post-process to avoid orphaned tool calls/results
     """
+
+    def _load_compression_candidates(self) -> List[Dict[str, Any]]:
+        """Load ordered auxiliary.compression candidates from config.
+
+        Backwards-compatible behavior:
+        - If no candidates/fallbacks are configured, return a single candidate
+          derived from the current runtime (provider/model/summary_model).
+        - Supports either:
+            auxiliary.compression.candidates: [{provider, model, timeout, ...}, ...]
+            auxiliary.compression.fallbacks: [{provider, model, timeout, ...}, ...]
+          where the primary candidate remains the top-level auxiliary.compression
+          config and the listed fallbacks are appended.
+        """
+        primary = {
+            "provider": "compression",
+            "model": self.summary_model or self.model,
+            "timeout": None,
+        }
+        try:
+            cfg = load_config() or {}
+            aux = cfg.get("auxiliary") if isinstance(cfg, dict) else {}
+            comp = aux.get("compression") if isinstance(aux, dict) else {}
+            if not isinstance(comp, dict):
+                return [primary]
+
+            timeout = comp.get("timeout")
+            if timeout not in (None, ""):
+                primary["timeout"] = timeout
+
+            candidates: List[Dict[str, Any]] = []
+            raw_candidates = comp.get("candidates")
+            raw_fallbacks = comp.get("fallbacks")
+            if isinstance(raw_candidates, list) and raw_candidates:
+                for item in raw_candidates:
+                    if isinstance(item, dict) and item.get("provider"):
+                        candidates.append(dict(item))
+            else:
+                candidates.append(primary)
+                if isinstance(raw_fallbacks, list):
+                    for item in raw_fallbacks:
+                        if isinstance(item, dict) and item.get("provider"):
+                            candidates.append(dict(item))
+                return candidates
+
+            if candidates:
+                return candidates
+        except Exception:
+            pass
+        return [primary]
+
+    def _compression_candidate_label(self, candidate: Dict[str, Any]) -> str:
+        provider = str(candidate.get("provider") or "compression")
+        model = str(candidate.get("model") or self.summary_model or self.model or "")
+        return f"{provider}/{model}" if model else provider
+
+    def _call_summary_with_candidates(self, base_call_kwargs: Dict[str, Any]):
+        """Try compression summary generation across ordered candidates."""
+        last_exc = None
+        candidates = self._load_compression_candidates()
+        for idx, candidate in enumerate(candidates):
+            call_kwargs = dict(base_call_kwargs)
+            provider = str(candidate.get("provider") or "compression").strip() or "compression"
+            model = str(candidate.get("model") or self.summary_model or self.model or "").strip()
+            timeout = candidate.get("timeout")
+            if provider == "compression":
+                if model:
+                    call_kwargs["model"] = model
+            else:
+                main_runtime = dict(call_kwargs.get("main_runtime") or {})
+                main_runtime["provider"] = provider
+                if model:
+                    main_runtime["model"] = model
+                    call_kwargs["model"] = model
+                call_kwargs["main_runtime"] = main_runtime
+                call_kwargs["provider"] = provider
+            if timeout not in (None, ""):
+                call_kwargs["timeout"] = timeout
+            try:
+                return call_llm(**call_kwargs)
+            except Exception as e:
+                last_exc = e
+                if idx < len(candidates) - 1:
+                    logger.warning(
+                        "Compression summary candidate failed: %s (%s). Trying next candidate.",
+                        self._compression_candidate_label(candidate),
+                        e,
+                    )
+                    continue
+                raise
+        if last_exc:
+            raise last_exc
+        raise RuntimeError("no compression summary candidates available")
+
+    def _generate_summary(self, turns_to_summarize: List[Dict[str, Any]], focus_topic: str = None) -> Optional[str]:
+        """Generate a structured summary of conversation turns.
+
+        Uses a structured template (Goal, Progress, Decisions, Resolved/Pending
+        Questions, Files, Remaining Work) with explicit preamble telling the
+        summarizer not to answer questions. When a previous summary exists,
+        generates an iterative update instead of summarizing from scratch.
+
+        Args:
+            focus_topic: Optional focus string for guided compression. When
+                provided, the summariser prioritises preserving information
+                related to this topic and is more aggressive about compressing
+                everything else. Inspired by Claude Code's ``/compact``.
+
+        Returns None if all attempts fail — the caller should drop
+        the middle turns without a summary rather than inject a useless
+        placeholder.
+        """
 
     @property
     def name(self) -> str:
@@ -861,7 +973,7 @@ The user has requested that this compaction PRIORITISE preserving all informatio
             }
             if self.summary_model:
                 call_kwargs["model"] = self.summary_model
-            response = call_llm(**call_kwargs)
+            response = self._call_summary_with_candidates(call_kwargs)
             content = response.choices[0].message.content
             # Handle cases where content is not a string (e.g., dict from llama.cpp)
             if not isinstance(content, str):

@@ -241,6 +241,70 @@ class TestSummaryFailureCooldown:
         assert second is None
         assert mock_call.call_count == 1
 
+    def test_summary_falls_back_to_next_candidate_on_failure(self):
+        mock_response = MagicMock()
+        mock_response.choices = [MagicMock()]
+        mock_response.choices[0].message.content = "ok"
+
+        with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+            c = ContextCompressor(model="primary-model", quiet_mode=True)
+
+        messages = [
+            {"role": "user", "content": "do something"},
+            {"role": "assistant", "content": "ok"},
+        ]
+
+        candidates = [
+            {"provider": "primary-provider", "model": "primary-model", "timeout": 11},
+            {"provider": "secondary-provider", "model": "secondary-model", "timeout": 22},
+        ]
+
+        with patch.object(c, "_load_compression_candidates", return_value=candidates), \
+             patch("agent.context_compressor.call_llm", side_effect=[Exception("primary failed"), mock_response]) as mock_call:
+            summary = c._generate_summary(messages)
+
+        assert summary == f"{SUMMARY_PREFIX}\nok"
+        assert mock_call.call_count == 2
+
+        first_call = mock_call.call_args_list[0].kwargs
+        second_call = mock_call.call_args_list[1].kwargs
+        assert first_call["provider"] == "primary-provider"
+        assert first_call["model"] == "primary-model"
+        assert first_call["timeout"] == 11
+        assert first_call["main_runtime"]["provider"] == "primary-provider"
+        assert first_call["main_runtime"]["model"] == "primary-model"
+
+        assert second_call["provider"] == "secondary-provider"
+        assert second_call["model"] == "secondary-model"
+        assert second_call["timeout"] == 22
+        assert second_call["main_runtime"]["provider"] == "secondary-provider"
+        assert second_call["main_runtime"]["model"] == "secondary-model"
+
+    def test_load_compression_candidates_appends_fallbacks_from_config(self):
+        with patch("agent.context_compressor.get_model_context_length", return_value=100000):
+            c = ContextCompressor(model="main-model", quiet_mode=True, summary_model_override="summary-model")
+
+        fake_config = {
+            "auxiliary": {
+                "compression": {
+                    "timeout": 120,
+                    "fallbacks": [
+                        {"provider": "ohmygpt", "model": "grok-4-1-fast", "timeout": 60},
+                        {"provider": "sorrycode", "model": "gpt-5.4", "timeout": 45},
+                    ],
+                }
+            }
+        }
+
+        with patch("agent.context_compressor.load_config", return_value=fake_config):
+            candidates = c._load_compression_candidates()
+
+        assert candidates == [
+            {"provider": "compression", "model": "summary-model", "timeout": 120},
+            {"provider": "ohmygpt", "model": "grok-4-1-fast", "timeout": 60},
+            {"provider": "sorrycode", "model": "gpt-5.4", "timeout": 45},
+        ]
+
 
 class TestSummaryPrefixNormalization:
     def test_legacy_prefix_is_replaced(self):
