@@ -26,6 +26,20 @@ class _StubEngine(ContextEngine):
         return messages
 
 
+class _LCMLikeEngine(_StubEngine):
+    """Stub that mimics LCM's effective runtime compaction settings."""
+
+    def __init__(self):
+        self.threshold_percent = 0.75
+        self.protect_last_n = 64
+        self.context_length = 0
+        self.threshold_tokens = 0
+
+    @property
+    def name(self) -> str:
+        return "lcm"
+
+
 def test_plugin_engine_gets_context_length_on_init():
     """Plugin context engine should have context_length set during AIAgent init."""
     engine = _StubEngine()
@@ -89,3 +103,33 @@ def test_plugin_engine_update_model_args():
     assert "provider" in kw
     # Should NOT pass api_mode — the ABC doesn't accept it
     assert "api_mode" not in kw
+
+
+def test_startup_status_reports_plugin_engine_effective_compaction_settings(capsys):
+    """Startup status should show the selected plugin engine and its effective settings."""
+    engine = _LCMLikeEngine()
+    cfg = {"context": {"engine": "lcm"}, "agent": {}}
+
+    with (
+        patch("hermes_cli.config.load_config", return_value=cfg),
+        patch("plugins.context_engine.load_context_engine", return_value=engine),
+        patch("agent.model_metadata.get_model_context_length", return_value=200_000),
+        patch("run_agent.get_tool_definitions", return_value=[]),
+        patch("run_agent.check_toolset_requirements", return_value={}),
+        patch("run_agent.OpenAI"),
+    ):
+        from run_agent import AIAgent
+
+        AIAgent(
+            api_key="test-key-1234567890",
+            base_url="https://openrouter.ai/api/v1",
+            quiet_mode=False,
+            skip_context_files=True,
+            skip_memory=True,
+        )
+
+    output = capsys.readouterr().out
+    assert "Using context engine: lcm" in output
+    assert "Context limit: 200,000 tokens" in output
+    assert "compress at 75% = 150,000" in output
+    assert "protect last 64" in output

@@ -72,3 +72,39 @@ class TestTodoSnapshotCompressionPlacement:
         assert "REFERENCE ONLY" in snapshot["content"]
         assert "收干净 todo 注入逻辑" in snapshot["content"]
 
+
+class TestTodoSnapshotHydration:
+    def test_hydrates_todo_store_from_assistant_reference_snapshot(self):
+        with patch.dict("os.environ", {"OPENROUTER_API_KEY": "test-key"}):
+            from run_agent import AIAgent
+
+            with patch("run_agent.OpenAI"), patch("run_agent.check_toolset_requirements", return_value={}):
+                agent = AIAgent(
+                    api_key="test-key",
+                    base_url="https://openrouter.ai/api/v1",
+                    model="test/model",
+                    quiet_mode=True,
+                    skip_context_files=True,
+                    skip_memory=True,
+                )
+
+        history = [
+            {"role": "user", "content": "before compression"},
+            {
+                "role": "assistant",
+                "content": "\n".join([
+                    "[Your active task list was preserved across context compression — REFERENCE ONLY]",
+                    "Treat this as background state, not as a new user request.",
+                    "- [>] p1. 修复 LCM system 契约 (in_progress)",
+                    "- [ ] p2. 补 todo snapshot hydration (pending)",
+                ]),
+            },
+        ]
+
+        agent._hydrate_todo_store(history)
+
+        assert agent._todo_store.read() == [
+            {"id": "p1", "content": "修复 LCM system 契约", "status": "in_progress"},
+            {"id": "p2", "content": "补 todo snapshot hydration", "status": "pending"},
+        ]
+

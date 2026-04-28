@@ -1977,6 +1977,7 @@ class AIAgent:
             )
             if not self.quiet_mode:
                 logger.info("Using context engine: %s", _selected_engine.name)
+                print(f"🧠 Using context engine: {_selected_engine.name}")
         else:
             self.context_compressor = ContextCompressor(
                 model=self.model,
@@ -2110,10 +2111,29 @@ class AIAgent:
             )
 
         if not self.quiet_mode:
+            _ctx_limit = getattr(self.context_compressor, "context_length", 0)
+            _threshold_tokens = getattr(self.context_compressor, "threshold_tokens", 0)
+            _threshold_percent = getattr(
+                self.context_compressor,
+                "threshold_percent",
+                compression_threshold,
+            )
+            _protect_last_n = getattr(
+                self.context_compressor,
+                "protect_last_n",
+                compression_protect_last,
+            )
             if compression_enabled:
-                print(f"📊 Context limit: {self.context_compressor.context_length:,} tokens (compress at {int(compression_threshold*100)}% = {self.context_compressor.threshold_tokens:,})")
+                print(
+                    f"📊 Context limit: {_ctx_limit:,} tokens "
+                    f"(compress at {int(_threshold_percent * 100)}% = "
+                    f"{_threshold_tokens:,}; protect last {_protect_last_n})"
+                )
             else:
-                print(f"📊 Context limit: {self.context_compressor.context_length:,} tokens (auto-compression disabled)")
+                print(
+                    f"📊 Context limit: {_ctx_limit:,} tokens "
+                    f"(auto-compression disabled; protect last {_protect_last_n})"
+                )
 
         # Check immediately so CLI users see the warning at startup.
         # Gateway status_callback is not yet wired, so any warning is stored
@@ -4763,24 +4783,37 @@ class AIAgent:
         
         The gateway creates a fresh AIAgent per message, so the in-memory
         TodoStore is empty. We scan the history for the most recent todo
-        tool response and replay it to reconstruct the state.
+        state and replay it to reconstruct the state.
+
+        Preferred source is the structured todo tool response. After context
+        compression, tool responses may be absent while the assistant
+        reference-only todo snapshot is still present, so that snapshot is a
+        fallback recovery source.
         """
-        # Walk history backwards to find the most recent todo tool response
         last_todo_response = None
         for msg in reversed(history):
-            if msg.get("role") != "tool":
-                continue
+            role = msg.get("role")
             content = msg.get("content", "")
-            # Quick check: todo responses contain "todos" key
-            if '"todos"' not in content:
+            if not isinstance(content, str):
                 continue
-            try:
-                data = json.loads(content)
-                if "todos" in data and isinstance(data["todos"], list):
-                    last_todo_response = data["todos"]
+
+            if role == "tool":
+                # Quick check: todo responses contain "todos" key
+                if '"todos"' not in content:
+                    continue
+                try:
+                    data = json.loads(content)
+                    if "todos" in data and isinstance(data["todos"], list):
+                        last_todo_response = data["todos"]
+                        break
+                except (json.JSONDecodeError, TypeError):
+                    continue
+
+            if role == "assistant":
+                snapshot_todos = self._parse_todo_snapshot(content)
+                if snapshot_todos:
+                    last_todo_response = snapshot_todos
                     break
-            except (json.JSONDecodeError, TypeError):
-                continue
         
         if last_todo_response:
             # Replay the items into the store (replace mode)
@@ -4789,6 +4822,43 @@ class AIAgent:
                 self._vprint(f"{self.log_prefix}📋 Restored {len(last_todo_response)} todo item(s) from history")
         _set_interrupt(False)
 
+    @staticmethod
+    def _parse_todo_snapshot(content: str) -> List[Dict[str, str]]:
+        """Parse TodoStore.format_for_injection() assistant snapshots.
+
+        These snapshots are reference-only context injected after compression,
+        not tool calls. Parsing them lets a fresh gateway agent recover active
+        todo state even when structured tool responses were compacted away.
+        """
+        if "Your active task list was preserved across context compression" not in content:
+            return []
+
+        marker_to_status = {
+            "x": "completed",
+            ">": "in_progress",
+            " ": "pending",
+            "~": "cancelled",
+        }
+        todos: List[Dict[str, str]] = []
+        pattern = re.compile(r"^- \[(?P<marker>[x> ~])\] (?P<id>[^.\s]+)\. (?P<content>.+) \((?P<status>pending|in_progress|completed|cancelled)\)$")
+        for raw_line in content.splitlines():
+            line = raw_line.strip()
+            match = pattern.match(line)
+            if not match:
+                continue
+            marker_status = marker_to_status.get(match.group("marker"))
+            status = match.group("status")
+            if marker_status and marker_status != status:
+                # The explicit status is authoritative, but mismatched marker
+                # likely means this is not a TodoStore snapshot line.
+                continue
+            todos.append({
+                "id": match.group("id").strip(),
+                "content": match.group("content").strip(),
+                "status": status,
+            })
+        return todos
+    
     @property
     def is_interrupted(self) -> bool:
         """Check if an interrupt has been requested."""
