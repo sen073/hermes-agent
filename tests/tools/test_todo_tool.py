@@ -60,7 +60,9 @@ class TestFormatForInjection:
             {"id": "2", "content": "Next", "status": "pending"},
             {"id": "3", "content": "Working", "status": "in_progress"},
         ])
-        text = store.format_for_injection()
+        payload = store.format_for_injection()
+        assert payload is not None
+        text = payload["content"]
         # Completed items are filtered out of injection
         assert "[x]" not in text
         assert "Do thing" not in text
@@ -70,6 +72,17 @@ class TestFormatForInjection:
         assert "Next" in text
         assert "Working" in text
         assert "context compression" in text.lower()
+
+    def test_injection_is_reference_only_assistant_message(self):
+        store = TodoStore()
+        store.write([
+            {"id": "2", "content": "Next", "status": "pending"},
+        ])
+        payload = store.format_for_injection()
+        assert payload is not None
+        assert payload["role"] == "assistant"
+        assert "REFERENCE ONLY" in payload["content"]
+        assert "Next" in payload["content"]
 
 
 class TestMergeMode:

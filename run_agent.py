@@ -9038,7 +9038,7 @@ class AIAgent:
 
         todo_snapshot = self._todo_store.format_for_injection()
         if todo_snapshot:
-            compressed.append({"role": "user", "content": todo_snapshot})
+            compressed.append(todo_snapshot)
 
         self._invalidate_system_prompt()
         new_system_prompt = self._build_system_prompt(system_message)

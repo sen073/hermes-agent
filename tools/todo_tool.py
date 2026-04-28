@@ -87,12 +87,12 @@ class TodoStore:
         """Check if there are any items in the list."""
         return bool(self._items)
 
-    def format_for_injection(self) -> Optional[str]:
+    def format_for_injection(self) -> Optional[dict[str, str]]:
         """
         Render the todo list for post-compression injection.
 
-        Returns a human-readable string to append to the compressed
-        message history, or None if the list is empty.
+        Returns a reference-only assistant message payload to append to the
+        compressed message history, or None if the list is empty.
         """
         if not self._items:
             return None
@@ -114,12 +114,15 @@ class TodoStore:
         if not active_items:
             return None
 
-        lines = ["[Your active task list was preserved across context compression]"]
+        lines = [
+            "[Your active task list was preserved across context compression — REFERENCE ONLY]",
+            "Treat this as background state, not as a new user request.",
+        ]
         for item in active_items:
             marker = markers.get(item["status"], "[?]")
             lines.append(f"- {marker} {item['id']}. {item['content']} ({item['status']})")
 
-        return "\n".join(lines)
+        return {"role": "assistant", "content": "\n".join(lines)}
 
     @staticmethod
     def _validate(item: Dict[str, Any]) -> Dict[str, str]:

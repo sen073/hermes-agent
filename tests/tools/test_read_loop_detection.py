@@ -296,7 +296,9 @@ class TestTodoInjectionFiltering(unittest.TestCase):
             {"id": "3", "content": "Run tests", "status": "pending"},
             {"id": "4", "content": "Abandoned", "status": "cancelled"},
         ])
-        injection = store.format_for_injection()
+        payload = store.format_for_injection()
+        self.assertIsNotNone(payload)
+        injection = payload["content"]
         self.assertNotIn("Read codebase", injection)
         self.assertNotIn("Abandoned", injection)
         self.assertIn("Write fix", injection)
@@ -323,7 +325,9 @@ class TestTodoInjectionFiltering(unittest.TestCase):
             {"id": "1", "content": "Task A", "status": "pending"},
             {"id": "2", "content": "Task B", "status": "in_progress"},
         ])
-        injection = store.format_for_injection()
+        payload = store.format_for_injection()
+        self.assertIsNotNone(payload)
+        injection = payload["content"]
         self.assertIn("Task A", injection)
         self.assertIn("Task B", injection)
 

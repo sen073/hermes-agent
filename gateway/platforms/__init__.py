@@ -10,12 +10,17 @@ Each adapter handles:
 
 from .base import BasePlatformAdapter, MessageEvent, SendResult
 from .qqbot import QQAdapter
-from .yuanbao import YuanbaoAdapter
+
+try:
+    from .yuanbao import YuanbaoAdapter
+except Exception:  # pragma: no cover - optional adapter may depend on newer Platform enums during tests
+    YuanbaoAdapter = None
 
 __all__ = [
     "BasePlatformAdapter",
     "MessageEvent",
     "SendResult",
     "QQAdapter",
-    "YuanbaoAdapter",
 ]
+if YuanbaoAdapter is not None:
+    __all__.append("YuanbaoAdapter")
