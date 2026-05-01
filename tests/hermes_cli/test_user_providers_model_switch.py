@@ -719,7 +719,7 @@ def test_get_named_custom_provider_skips_empty_base_url(monkeypatch, tmp_path):
 def test_switch_model_resolves_user_provider_credentials(monkeypatch, tmp_path):
     """/model switch should resolve credentials for providers: dict providers."""
     import yaml
-    
+
     config = {
         "providers": {
             "local-ollama": {
@@ -729,17 +729,17 @@ def test_switch_model_resolves_user_provider_credentials(monkeypatch, tmp_path):
             }
         }
     }
-    
+
     config_file = tmp_path / "config.yaml"
     config_file.write_text(yaml.dump(config))
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    
+
     # Mock validation to pass
     monkeypatch.setattr(
         "hermes_cli.models.validate_requested_model",
         lambda *a, **k: {"accepted": True, "persist": True, "recognized": True, "message": None}
     )
-    
+
     result = switch_model(
         raw_input="kimi-k2.5:cloud",
         current_provider="local-ollama",
@@ -984,3 +984,220 @@ def test_user_provider_override_rejects_mangled_private_models(
 
     assert result.success is False
     assert result.error_message == "not found"
+
+
+def test_validate_requested_model_accepts_named_custom_provider(monkeypatch):
+    """Named custom providers should reuse the custom-endpoint validation path.
+
+    Regression: ``validate_requested_model()`` only treated bare ``custom`` as a
+    custom endpoint. ``custom:<name>`` fell through to the generic catalog path,
+    so /model rejected models that were actually returned by the endpoint's
+    ``/models`` listing.
+    """
+    from hermes_cli.models import validate_requested_model
+
+    monkeypatch.setattr(
+        "hermes_cli.models.probe_api_models",
+        lambda *a, **k: {
+            "models": ["deepseek-v4-flash", "deepseek-v4-pro"],
+            "probed_url": "https://tokenflux.dev/v1/models",
+        },
+    )
+
+    result = validate_requested_model(
+        "deepseek-v4-pro",
+        "custom:tokenflux-deepseek",
+        api_key="sk-test-deepseek",
+        base_url="https://tokenflux.dev/v1",
+        api_mode="chat_completions",
+    )
+
+    assert result["accepted"] is True
+    assert result["persist"] is True
+    assert result["recognized"] is True
+    assert result["message"] is None
+
+
+def test_switch_model_accepts_named_custom_provider_from_providers_dict(monkeypatch, tmp_path):
+    """Named custom providers under ``providers:`` must switch successfully end-to-end."""
+    import yaml
+
+    config = {
+        "providers": {
+            "custom:tokenflux-deepseek": {
+                "name": "TokenFlux DeepSeek",
+                "base_url": "https://tokenflux.dev/v1",
+                "api_key": "${TOKENFLUX_DEEPSEEK_API_KEY}",
+                "api_mode": "chat_completions",
+                "models": ["deepseek-v4-flash", "deepseek-v4-pro"],
+            }
+        }
+    }
+    (tmp_path / "config.yaml").write_text(yaml.dump(config))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TOKENFLUX_DEEPSEEK_API_KEY", "sk-test-deepseek")
+    monkeypatch.setattr(
+        "hermes_cli.models.probe_api_models",
+        lambda *a, **k: {
+            "models": ["deepseek-v4-flash", "deepseek-v4-pro"],
+            "probed_url": "https://tokenflux.dev/v1/models",
+        },
+    )
+    monkeypatch.setattr("hermes_cli.model_switch.get_model_info", lambda *a, **k: None)
+    monkeypatch.setattr("hermes_cli.model_switch.get_model_capabilities", lambda *a, **k: None)
+
+    result = switch_model(
+        raw_input="deepseek-v4-pro",
+        current_provider="openai-codex",
+        current_model="gpt-5.4",
+        current_base_url="https://chatgpt.com/backend-api/codex",
+        is_global=False,
+        explicit_provider="custom:tokenflux-deepseek",
+        user_providers=config["providers"],
+    )
+
+    assert result.success is True, result.error_message
+    assert result.target_provider == "custom:tokenflux-deepseek"
+    assert result.new_model == "deepseek-v4-pro"
+
+
+def test_switch_model_allows_model_listed_in_user_providers_dict_when_validation_rejects(monkeypatch, tmp_path):
+    """Config-listed models in ``providers:`` dict should override validation rejection.
+
+    Regression: the override loop iterated a dict as keys instead of provider
+    payloads, so models explicitly listed in user config were still rejected.
+    """
+    import yaml
+
+    config = {
+        "providers": {
+            "custom:tokenflux-deepseek": {
+                "name": "TokenFlux DeepSeek",
+                "base_url": "https://tokenflux.dev/v1",
+                "api_key": "${TOKENFLUX_DEEPSEEK_API_KEY}",
+                "api_mode": "chat_completions",
+                "models": ["deepseek-v4-flash", "deepseek-v4-pro"],
+            }
+        }
+    }
+    (tmp_path / "config.yaml").write_text(yaml.dump(config))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TOKENFLUX_DEEPSEEK_API_KEY", "sk-test-deepseek")
+    monkeypatch.setattr(
+        "hermes_cli.models.validate_requested_model",
+        lambda *a, **k: {
+            "accepted": False,
+            "persist": False,
+            "recognized": False,
+            "message": "Model `deepseek-v4-pro` was not found in this provider's model listing.",
+        },
+    )
+    monkeypatch.setattr("hermes_cli.model_switch.get_model_info", lambda *a, **k: None)
+    monkeypatch.setattr("hermes_cli.model_switch.get_model_capabilities", lambda *a, **k: None)
+
+    result = switch_model(
+        raw_input="deepseek-v4-pro",
+        current_provider="openai-codex",
+        current_model="gpt-5.4",
+        current_base_url="https://chatgpt.com/backend-api/codex",
+        is_global=False,
+        explicit_provider="custom:tokenflux-deepseek",
+        user_providers=config["providers"],
+    )
+
+    assert result.success is True, result.error_message
+    assert result.target_provider == "custom:tokenflux-deepseek"
+    assert result.new_model == "deepseek-v4-pro"
+
+
+def test_switch_model_accepts_named_custom_provider_when_gateway_passes_compatible_custom_list(monkeypatch, tmp_path):
+    """Gateway-style calls pass both ``providers:`` and compatibility custom list.
+
+    Regression observed in Discord /model: a named custom provider defined under
+    ``providers:`` was still rejected when the gateway passed the extra
+    ``custom_providers`` compatibility layer.
+    """
+    import yaml
+    from hermes_cli.config import get_compatible_custom_providers
+
+    config = {
+        "providers": {
+            "custom:tokenflux-deepseek": {
+                "name": "TokenFlux DeepSeek",
+                "base_url": "https://tokenflux.dev/v1",
+                "api_key": "${TOKENFLUX_DEEPSEEK_API_KEY}",
+                "api_mode": "chat_completions",
+                "models": ["deepseek-v4-flash", "deepseek-v4-pro"],
+            }
+        }
+    }
+    (tmp_path / "config.yaml").write_text(yaml.dump(config))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TOKENFLUX_DEEPSEEK_API_KEY", "sk-test-deepseek")
+    monkeypatch.setattr(
+        "hermes_cli.models.probe_api_models",
+        lambda *a, **k: {
+            "models": ["deepseek-v4-flash", "deepseek-v4-pro"],
+            "probed_url": "https://tokenflux.dev/v1/models",
+        },
+    )
+    monkeypatch.setattr("hermes_cli.model_switch.get_model_info", lambda *a, **k: None)
+    monkeypatch.setattr("hermes_cli.model_switch.get_model_capabilities", lambda *a, **k: None)
+
+    result = switch_model(
+        raw_input="deepseek-v4-pro",
+        current_provider="openai-codex",
+        current_model="gpt-5.4",
+        current_base_url="https://chatgpt.com/backend-api/codex",
+        is_global=False,
+        explicit_provider="custom:tokenflux-deepseek",
+        user_providers=config["providers"],
+        custom_providers=get_compatible_custom_providers(config),
+    )
+
+    assert result.success is True, result.error_message
+    assert result.target_provider == "custom:tokenflux-deepseek"
+    assert result.new_model == "deepseek-v4-pro"
+
+
+def test_named_custom_runtime_prefers_provider_specific_key_over_shared_custom_pool(monkeypatch, tmp_path):
+    """Named custom providers should not be hijacked by a shared-base-url custom pool.
+
+    Regression observed with TokenFlux: ``custom:tokenflux-deepseek`` shared the
+    same base_url as the generic TokenFlux pool, so runtime resolution grabbed
+    the pooled generic key first and validated against the wrong model catalog.
+    """
+    import yaml
+
+    config = {
+        "providers": {
+            "custom:tokenflux-deepseek": {
+                "name": "TokenFlux DeepSeek",
+                "base_url": "https://tokenflux.dev/v1",
+                "api_key": "${TOKENFLUX_DEEPSEEK_API_KEY}",
+                "api_mode": "chat_completions",
+                "models": ["deepseek-v4-flash", "deepseek-v4-pro"],
+            }
+        }
+    }
+    (tmp_path / "config.yaml").write_text(yaml.dump(config))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TOKENFLUX_DEEPSEEK_API_KEY", "sk-deepseek-only")
+    monkeypatch.setattr(
+        "hermes_cli.runtime_provider._try_resolve_from_custom_pool",
+        lambda *a, **k: {
+            "provider": "custom",
+            "api_mode": "chat_completions",
+            "base_url": "https://tokenflux.dev/v1",
+            "api_key": "sk-generic-pool",
+            "source": "pool:custom:tokenflux",
+        },
+    )
+
+    runtime = rp.resolve_runtime_provider(
+        requested="custom:tokenflux-deepseek",
+        target_model="deepseek-v4-pro",
+    )
+
+    assert runtime["api_key"] == "***"
+    assert runtime["source"].startswith("custom_provider:")

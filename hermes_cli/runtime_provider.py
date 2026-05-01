@@ -520,24 +520,50 @@ def _resolve_named_custom_runtime(
     if not base_url:
         return None
 
-    # Check if a credential pool exists for this custom endpoint
+    api_key_candidates = [
+        (explicit_api_key or "").strip(),
+        str(custom_provider.get("api_key", "") or "").strip(),
+        os.getenv(str(custom_provider.get("key_env", "") or "").strip(), "").strip(),
+    ]
+    provider_api_key = next((candidate for candidate in api_key_candidates if has_usable_secret(candidate)), "")
+
+    # Prefer provider-specific credentials first. Named custom providers may
+    # intentionally share a base URL with another endpoint family while using a
+    # different API key (for example, segmented model directories on the same
+    # gateway). Falling back to the shared custom pool first can silently grab
+    # the wrong key and validate against the wrong model catalog.
+    if provider_api_key:
+        result = {
+            "provider": "custom",
+            "api_mode": custom_provider.get("api_mode")
+            or _detect_api_mode_for_url(base_url)
+            or "chat_completions",
+            "base_url": base_url,
+            "api_key": provider_api_key,
+            "source": f"custom_provider:{custom_provider.get('name', requested_provider)}",
+        }
+        if custom_provider.get("model"):
+            result["model"] = custom_provider["model"]
+        return result
+
+    # No provider-specific key — now it's safe to try the shared custom pool.
     pool_result = _try_resolve_from_custom_pool(base_url, "custom", custom_provider.get("api_mode"))
     if pool_result:
-        # Propagate the model name even when using pooled credentials —
-        # the pool doesn't know about the custom_providers model field.
         model_name = custom_provider.get("model")
         if model_name:
             pool_result["model"] = model_name
         return pool_result
 
-    api_key_candidates = [
-        (explicit_api_key or "").strip(),
-        str(custom_provider.get("api_key", "") or "").strip(),
-        os.getenv(str(custom_provider.get("key_env", "") or "").strip(), "").strip(),
-        os.getenv("OPENAI_API_KEY", "").strip(),
-        os.getenv("OPENROUTER_API_KEY", "").strip(),
-    ]
-    api_key = next((candidate for candidate in api_key_candidates if has_usable_secret(candidate)), "")
+    fallback_key = next(
+        (
+            candidate for candidate in [
+                os.getenv("OPENAI_API_KEY", "").strip(),
+                os.getenv("OPENROUTER_API_KEY", "").strip(),
+            ]
+            if has_usable_secret(candidate)
+        ),
+        "",
+    )
 
     result = {
         "provider": "custom",
@@ -545,7 +571,7 @@ def _resolve_named_custom_runtime(
         or _detect_api_mode_for_url(base_url)
         or "chat_completions",
         "base_url": base_url,
-        "api_key": api_key or "no-key-required",
+        "api_key": fallback_key or "no-key-required",
         "source": f"custom_provider:{custom_provider.get('name', requested_provider)}",
     }
     # Propagate the model name so callers can override self.model when the

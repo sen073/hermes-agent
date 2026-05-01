@@ -889,21 +889,39 @@ def switch_model(
     # Override rejection if model is in the user's saved provider config.
     # API /v1/models may not list cloud/aliased models even though the server supports them.
     if not validation.get("accepted"):
+        def _config_declares_model(entry: dict) -> bool:
+            cfg_models = entry.get("models", [])
+            if isinstance(cfg_models, dict):
+                if new_model in cfg_models:
+                    return True
+            elif isinstance(cfg_models, list):
+                if new_model in cfg_models:
+                    return True
+                if any(m.get("name") == new_model for m in cfg_models if isinstance(m, dict)):
+                    return True
+
+            explicit_model = entry.get("model") or entry.get("default_model")
+            return isinstance(explicit_model, str) and explicit_model == new_model
+
         override = False
-        if user_providers:
-            # user_providers is a dict: {provider_slug: config_dict}
-            for slug, cfg in user_providers.items():
-                if slug == target_provider:
-                    cfg_models = cfg.get("models", {})
-                    # Direct membership works for dict (keys) and list (strings)
-                    if new_model in cfg_models:
-                        override = True
-                        break
-                    # Also accept if models is a list of dicts with 'name' field
-                    if isinstance(cfg_models, list):
-                        if any(m.get("name") == new_model for m in cfg_models if isinstance(m, dict)):
-                            override = True
-                            break
+        if isinstance(user_providers, dict):
+            for up_key, up in user_providers.items():
+                if not isinstance(up, dict):
+                    continue
+                if str(up_key).strip() != target_provider:
+                    continue
+                if _config_declares_model(up):
+                    override = True
+                    break
+        elif isinstance(user_providers, list):
+            for up in user_providers:
+                if not isinstance(up, dict):
+                    continue
+                if up.get("provider") != target_provider:
+                    continue
+                if _config_declares_model(up):
+                    override = True
+                    break
         if override:
             validation = {"accepted": True, "persist": True, "recognized": False, "message": validation.get("message", "")}
         else:

@@ -101,11 +101,31 @@ def resolve_modal_backend_state(
 
 
 def resolve_openai_audio_api_key() -> str:
-    """Prefer the voice-tools key, but fall back to the normal OpenAI key."""
-    return (
-        os.getenv("VOICE_TOOLS_OPENAI_KEY", "")
-        or os.getenv("OPENAI_API_KEY", "")
-    ).strip()
+    """Resolve the key for OpenAI-style voice tools.
+
+    Preference order:
+      1. ``VOICE_TOOLS_OPENAI_KEY`` from process env
+      2. ``VOICE_TOOLS_OPENAI_KEY`` from ~/.hermes/.env via ``get_env_value``
+      3. ``OPENAI_API_KEY`` from process env
+      4. ``OPENAI_API_KEY`` from ~/.hermes/.env
+
+    This lets users target a different OpenAI-compatible speech backend without
+    their general-purpose OpenAI key shadowing the voice-tools key.
+    """
+    voice_env = os.getenv("VOICE_TOOLS_OPENAI_KEY", "").strip()
+    if voice_env:
+        return voice_env
+    try:
+        from hermes_cli.config import get_env_value
+
+        voice_file = (get_env_value("VOICE_TOOLS_OPENAI_KEY") or "").strip()
+        if voice_file:
+            return voice_file
+        openai_file = (get_env_value("OPENAI_API_KEY") or "").strip()
+    except Exception:
+        openai_file = ""
+    openai_env = os.getenv("OPENAI_API_KEY", "").strip()
+    return openai_env or openai_file
 
 
 def prefers_gateway(config_section: str) -> bool:
