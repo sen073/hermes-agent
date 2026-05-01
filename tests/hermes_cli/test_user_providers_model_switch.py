@@ -1199,5 +1199,5 @@ def test_named_custom_runtime_prefers_provider_specific_key_over_shared_custom_p
         target_model="deepseek-v4-pro",
     )
 
-    assert runtime["api_key"] == "***"
+    assert runtime["api_key"] == "sk-deepseek-only"
     assert runtime["source"].startswith("custom_provider:")

@@ -50,24 +50,7 @@ def test_handle_send_allows_attachment_without_message(monkeypatch, tmp_path):
         def get_home_channel(self, platform):
             return DummyHome()
 
-    class DummyPlatform:
-        DISCORD = "discord"
-        TELEGRAM = "telegram"
-        SLACK = "slack"
-        WHATSAPP = "whatsapp"
-        SIGNAL = "signal"
-        BLUEBUBBLES = "bluebubbles"
-        QQBOT = "qqbot"
-        MATRIX = "matrix"
-        MATTERMOST = "mattermost"
-        HOMEASSISTANT = "homeassistant"
-        DINGTALK = "dingtalk"
-        FEISHU = "feishu"
-        WECOM = "wecom"
-        WECOM_CALLBACK = "wecom_callback"
-        WEIXIN = "weixin"
-        EMAIL = "email"
-        SMS = "sms"
+    from gateway.config import Platform
 
     class DummyPlatformConfig:
         enabled = True
@@ -76,10 +59,9 @@ def test_handle_send_allows_attachment_without_message(monkeypatch, tmp_path):
         api_key = ""
 
     dummy_config = DummyConfig()
-    dummy_config.platforms = {DummyPlatform.DISCORD: DummyPlatformConfig()}
+    dummy_config.platforms = {Platform.DISCORD: DummyPlatformConfig()}
 
     monkeypatch.setattr("gateway.config.load_gateway_config", lambda: dummy_config)
-    monkeypatch.setattr("gateway.config.Platform", DummyPlatform)
     monkeypatch.setattr("gateway.session_context.get_session_env", lambda *a, **k: "cli")
     monkeypatch.setattr("gateway.mirror.mirror_to_session", lambda *a, **k: True)
 
