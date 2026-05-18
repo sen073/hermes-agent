@@ -4,12 +4,12 @@ from unittest.mock import Mock, patch
 
 def test_tokenflux_image_provider_registers_and_is_available(monkeypatch):
     from agent.image_gen_registry import _reset_for_tests, get_provider
-    from hermes_cli.plugins import _ensure_plugins_discovered
+    from hermes_cli.plugins import discover_plugins
 
     _reset_for_tests()
     monkeypatch.setenv("TOKENFLUX_IMAGE_API_KEY", "tf-test-key")
 
-    _ensure_plugins_discovered()
+    discover_plugins(force=True)
     provider = get_provider("tokenflux-image")
 
     assert provider is not None
@@ -21,7 +21,7 @@ def test_tokenflux_image_provider_registers_and_is_available(monkeypatch):
 
 def test_tokenflux_image_provider_becomes_active_from_config(monkeypatch):
     from agent.image_gen_registry import _reset_for_tests, get_active_provider
-    from hermes_cli.plugins import _ensure_plugins_discovered
+    from hermes_cli.plugins import discover_plugins
 
     _reset_for_tests()
     monkeypatch.setenv("TOKENFLUX_IMAGE_API_KEY", "tf-test-key")
@@ -33,7 +33,7 @@ def test_tokenflux_image_provider_becomes_active_from_config(monkeypatch):
     }
 
     with patch("hermes_cli.config.load_config", return_value=fake_cfg):
-        _ensure_plugins_discovered()
+        discover_plugins(force=True)
         active = get_active_provider()
 
     assert active is not None
@@ -42,13 +42,13 @@ def test_tokenflux_image_provider_becomes_active_from_config(monkeypatch):
 
 def test_tokenflux_image_provider_generate_saves_png(tmp_path, monkeypatch):
     from agent.image_gen_registry import _reset_for_tests, get_provider
-    from hermes_cli.plugins import _ensure_plugins_discovered
+    from hermes_cli.plugins import discover_plugins
 
     _reset_for_tests()
     monkeypatch.setenv("TOKENFLUX_IMAGE_API_KEY", "tf-test-key")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
 
-    _ensure_plugins_discovered()
+    discover_plugins(force=True)
     provider = get_provider("tokenflux-image")
     assert provider is not None
 

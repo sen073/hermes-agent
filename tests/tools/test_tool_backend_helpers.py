@@ -308,7 +308,7 @@ class TestResolveModalBackendState:
 # resolve_openai_audio_api_key
 # ---------------------------------------------------------------------------
 class TestResolveOpenaiAudioApiKey:
-    """Priority: VOICE_TOOLS_OPENAI_KEY > OPENAI_API_KEY."""
+    """Priority: voice env > voice .env > OpenAI env > OpenAI .env."""
 
     def test_voice_key_preferred(self, monkeypatch):
         monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "voice-key")
@@ -334,3 +334,21 @@ class TestResolveOpenaiAudioApiKey:
         monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "  voice-key  ")
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         assert resolve_openai_audio_api_key() == "voice-key"
+
+    def test_voice_key_from_env_file_preferred_over_openai_env(self, monkeypatch):
+        monkeypatch.delenv("VOICE_TOOLS_OPENAI_KEY", raising=False)
+        monkeypatch.setenv("OPENAI_API_KEY", "general-env-key")
+        monkeypatch.setattr(
+            "hermes_cli.config.get_env_value",
+            lambda name: "voice-file-key" if name == "VOICE_TOOLS_OPENAI_KEY" else None,
+        )
+        assert resolve_openai_audio_api_key() == "voice-file-key"
+
+    def test_openai_key_from_env_file_used_when_no_env_keys(self, monkeypatch):
+        monkeypatch.delenv("VOICE_TOOLS_OPENAI_KEY", raising=False)
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.setattr(
+            "hermes_cli.config.get_env_value",
+            lambda name: "general-file-key" if name == "OPENAI_API_KEY" else None,
+        )
+        assert resolve_openai_audio_api_key() == "general-file-key"
