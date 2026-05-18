@@ -842,25 +842,98 @@ def _generate_elevenlabs(text: str, output_path: str, tts_config: Dict[str, Any]
 # ===========================================================================
 # Provider: OpenAI TTS
 # ===========================================================================
+def _is_mimo_chat_audio_backend(model: str, base_url: str) -> bool:
+    """Return True when this OpenAI-compatible config is actually Xiaomi MiMo TTS.
+
+    MiMo's TTS models expose audio generation via ``/v1/chat/completions`` with an
+    ``audio`` object on the request and a base64 payload on the assistant message,
+    not OpenAI's ``/v1/audio/speech`` route.
+    """
+    m = (model or "").strip().lower()
+    b = (base_url or "").strip().lower()
+    return m in {
+        "mimo-v2-tts",
+        "mimo-v2.5-tts",
+        "mimo-v2.5-tts-voiceclone",
+        "mimo-v2.5-tts-voicedesign",
+    } or "xiaomimimo.com" in b
+
+
+def _generate_mimo_chat_audio_tts(
+    text: str,
+    output_path: str,
+    *,
+    api_key: str,
+    base_url: str,
+    model: str,
+    voice: str,
+) -> str:
+    """Generate MiMo TTS audio via chat.completions + audio payload."""
+    import requests
+
+    fmt = "wav"
+    low = output_path.lower()
+    if low.endswith(".mp3"):
+        fmt = "mp3"
+    elif low.endswith(".ogg"):
+        # MiMo docs list wav/mp3/pcm/pcm16. Hermes may later convert if needed.
+        fmt = "mp3"
+    elif low.endswith(".pcm"):
+        fmt = "pcm16"
+
+    url = urljoin(base_url.rstrip("/") + "/", "chat/completions")
+    payload: Dict[str, Any] = {
+        "model": model,
+        "messages": [{"role": "assistant", "content": text}],
+        "audio": {"format": fmt, "voice": voice or "mimo_default"},
+        "stream": False,
+    }
+    response = requests.post(
+        url,
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json=payload,
+        timeout=180,
+    )
+    response.raise_for_status()
+    data = response.json()
+    try:
+        audio_b64 = data["choices"][0]["message"]["audio"]["data"]
+    except Exception as exc:
+        raise RuntimeError(f"MiMo TTS response missing audio payload: {data}") from exc
+    audio_bytes = base64.b64decode(audio_b64)
+    with open(output_path, "wb") as f:
+        f.write(audio_bytes)
+    return output_path
+
+
 def _generate_openai_tts(text: str, output_path: str, tts_config: Dict[str, Any]) -> str:
     """
     Generate audio using OpenAI TTS.
 
-    Args:
-        text: Text to convert.
-        output_path: Where to save the audio file.
-        tts_config: TTS config dict.
-
-    Returns:
-        Path to the saved audio file.
+    Supports two wire formats under the same ``tts.provider=openai`` umbrella:
+    - Standard OpenAI-compatible ``/v1/audio/speech``
+    - Xiaomi MiMo TTS via ``/v1/chat/completions`` + ``audio`` payload
     """
-    api_key, base_url = _resolve_openai_audio_client_config()
+    api_key, default_base_url = _resolve_openai_audio_client_config()
 
     oai_config = tts_config.get("openai", {})
     model = oai_config.get("model", DEFAULT_OPENAI_MODEL)
     voice = oai_config.get("voice", DEFAULT_OPENAI_VOICE)
-    base_url = oai_config.get("base_url", base_url)
+    base_url = oai_config.get("base_url", default_base_url)
     speed = float(oai_config.get("speed", tts_config.get("speed", 1.0)))
+
+    if _is_mimo_chat_audio_backend(model, base_url):
+        return _generate_mimo_chat_audio_tts(
+            text,
+            output_path,
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+            voice=voice,
+        )
 
     # Determine response format from extension
     if output_path.endswith(".ogg"):
