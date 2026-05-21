@@ -17,7 +17,7 @@ import subprocess
 import sys
 import uuid
 from abc import ABC, abstractmethod
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from utils import normalize_proxy_url
 
@@ -2166,6 +2166,9 @@ class BasePlatformAdapter(ABC):
             if len(path) >= 2 and path[0] == path[-1] and path[0] in "`\"'":
                 path = path[1:-1].strip()
             path = path.lstrip("`\"'").rstrip("`\"',.;:)}]")
+            # Decode percent-encoded characters (e.g. Chinese filenames from LLM output).
+            if path:
+                path = unquote(path)
             if path:
                 media.append((os.path.expanduser(path), has_voice_tag))
 
@@ -2244,7 +2247,7 @@ class BasePlatformAdapter(ABC):
             if _in_code(match.start()):
                 continue
             raw = match.group(0)
-            expanded = os.path.expanduser(raw)
+            expanded = os.path.expanduser(unquote(raw))
             if os.path.isfile(expanded):
                 found.append((raw, expanded))
 
